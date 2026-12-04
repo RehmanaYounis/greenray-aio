@@ -330,6 +330,8 @@ def run_shell_line(ui: UI, session: LabSession, line: str, deadline: float | Non
     except CommandError as e:
         out = str(e)
     except TimeUp:
+        if before is not None:  # statements earlier on the same line go with it: the line was not finished in time
+            shell.rollback(before)
         raise
     except InputCancelled:
         return

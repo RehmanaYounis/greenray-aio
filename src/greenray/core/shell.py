@@ -546,7 +546,8 @@ class Shell:
 
     def rollback(self, snapshot: tuple) -> None:
         """Undo everything run since ``snapshot``: the cluster, the shell's position and what the grader saw."""
-        self._discard(*snapshot)
+        if not self._discard(*snapshot):  # as after a crash that could not be undone: grading is blocked
+            self.ctx.state.setdefault("flags", {})[INCONSISTENT_FLAG] = "a command could not be rolled back"
 
     def _discard(self, checkpoint, executed_before: int, outputs_before: int) -> bool:
         """Drop a command's effects and its trace in the executed-command log; False if the cluster could not be restored."""
@@ -630,6 +631,17 @@ class Shell:
         files[target] = (files.get(target, "") if append else "") + text
 
     def _run_pipeline(self, segment: str, heredoc: str | None) -> tuple[str, str, int]:
+        ran, shown = len(self.ctx.executed), len(self.ctx.outputs)
+        try:
+            return self._run_stages(segment, heredoc)
+        except InputCancelled:
+            # the stages before the one that was waiting never showed their output to anyone
+            del self.ctx.executed[ran:]
+            del self.ctx.outputs[shown:]
+            self.ctx.results[:] = [r for r in self.ctx.results if r[0] < ran]
+            raise
+
+    def _run_stages(self, segment: str, heredoc: str | None) -> tuple[str, str, int]:
         stages = [s for s, _ in _split_top(segment, ("|",))]
         data = heredoc or ""
         code = 0

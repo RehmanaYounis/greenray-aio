@@ -568,6 +568,34 @@ def test_a_command_still_running_at_the_deadline_did_not_happen(clock, monkeypat
     assert ui.text.rstrip().endswith("Time is up.")
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "touch /root/a; nano /root/b",
+        "touch /root/a && nano /root/b",
+        "scontrol update nodename=dgx-02 state=drain reason=x; nano /root/b",
+        "dmesg | nano /root/b",
+        "touch /root/a; cat > /root/b <<EOF",
+    ],
+)
+def test_a_line_of_several_commands_is_discarded_whole_at_the_deadline(line, clock):
+    session, ui = exam_lab([line, "x", ("after", MINUTES + 1, "."), "EOF", "back"], clock)
+    ctx = session.shell.ctx
+    files = ctx.state.nodes["bcm-head"].files
+    assert "/root/a" not in files and "/root/b" not in files
+    assert "DRAIN" not in ctx.state.slurm.nodes["dgx-02"].state
+    assert ctx.executed == [] and ctx.outputs == [] and ctx.results == []
+    assert ui.text.rstrip().endswith("Time is up.")
+
+
+def test_ctrl_c_keeps_the_commands_before_it_but_credits_no_output_that_was_never_shown(clock):
+    session, _ = exam_lab(["touch /root/a; nano /root/b", "x", KeyboardInterrupt(), "back"], clock)
+    assert "/root/a" in session.shell.ctx.state.nodes["bcm-head"].files  # as in bash, the first command had run
+    session, _ = exam_lab(["dmesg | nano /root/b", "x", KeyboardInterrupt(), "back"], clock)
+    ctx = session.shell.ctx
+    assert ctx.executed == [] and ctx.results == []  # dmesg fed the editor and showed the learner nothing
+
+
 def test_the_inline_editor_is_abandoned_the_same_way(clock):
     session, _ = exam_lab(["nano /root/notes.txt", "first line", ("after", MINUTES + 1, "."), "back"], clock)
     assert "/root/notes.txt" not in session.shell.ctx.state.nodes["bcm-head"].files
