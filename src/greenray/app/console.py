@@ -17,6 +17,7 @@ from prompt_toolkit.history import FileHistory, InMemoryHistory
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import is_dumb_terminal
 
+from ..core.errors import InputCancelled
 from ..core.shell import Context
 
 TYPED = Style.from_dict({"": "ansicyan"})  # answers and menu choices, so they stand apart from the text around them
@@ -76,7 +77,7 @@ class LabCompleter(Completer):
                 yield Completion(base + slash + name, start_position=-len(word), display=name)
 
 
-class TimeUp(Exception):
+class TimeUp(InputCancelled):
     """The exam clock ran out while a prompt was waiting, or before what was typed could count."""
 
 

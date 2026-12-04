@@ -23,7 +23,7 @@ from ..commands import names as command_names
 from ..content import guides, solutions
 from ..content import scenarios as sc
 from ..content.scenarios import Scenario
-from ..core.errors import CommandError
+from ..core.errors import CommandError, InputCancelled
 from ..core.shell import Shell
 from ..core.state import COMPUTE_NODES, HEAD, make_cluster
 from . import progress, reflect
@@ -304,11 +304,41 @@ def prompt(ui: UI, session: LabSession) -> str:
     return session.shell.styled_prompt() if ui.color else session.shell.prompt
 
 
-def run_shell_line(ui: UI, session: LabSession, line: str) -> None:
+def continuation_reader(ui: UI, deadline: float | None = None) -> Callable[[str], str]:
+    """Reads the lines a command waits for after its first: a here-document's body, the inline editor.
+
+    Ctrl-C there abandons the whole command, as in bash, and so does an exam clock that runs out:
+    the first line was typed in time, but a command only counts once it is complete.
+    """
+
+    def read(prompt_text: str) -> str:
+        try:
+            return ui.ask(prompt_text) if deadline is None else ui.ask_until(prompt_text, deadline)
+        except KeyboardInterrupt:
+            ui.out("^C")
+            raise InputCancelled from None
+
+    return read
+
+
+def run_shell_line(ui: UI, session: LabSession, line: str, deadline: float | None = None) -> None:
+    """Run one line in the lab's shell. With ``deadline``, raises TimeUp if the line was not done by then."""
+    shell = session.shell
+    before = shell.snapshot() if deadline is not None else None
     try:
-        out = session.shell.run(line, heredoc_reader=lambda p: read_line(ui, p))
+        out = shell.run(line, heredoc_reader=continuation_reader(ui, deadline))
     except CommandError as e:
         out = str(e)
+    except TimeUp:
+        if before is not None:  # statements earlier on the same line go with it: the line was not finished in time
+            shell.rollback(before)
+        raise
+    except InputCancelled:
+        return
+    if before is not None and deadline is not None and time.time() >= deadline:
+        # still running when the clock ran out (an editor left open, a sampling tool): it did not happen
+        shell.rollback(before)
+        raise TimeUp
     if out:
         ui.out(out)
 
@@ -507,5 +537,8 @@ def run_exam_lab(ui: UI, session: LabSession, deadline: float, status: Callable[
         elif cmd.split(" ")[0] in ("check", "hint", "solution", "giveup", "reset", "explain", "objectives", "retry"):
             ui.out(ui.dim("Not available during the exam. Your work is graded when you finish."))
         else:
-            run_shell_line(ui, session, line)
+            try:
+                run_shell_line(ui, session, line, deadline)
+            except TimeUp:  # input the command was still waiting for is discarded with it
+                break
     ui.out(ui.red("\nTime is up."))
