@@ -173,8 +173,22 @@ PYXIS_OPTS = {
 }
 
 
+MEMORY_KEYS = ("mem", "mem_per_cpu", "mem_per_gpu")
+
+
 def parse_job_opts(prog, tokens, stop_at_positional=True, pyxis=True):
-    """Parse sbatch/srun/salloc options. Returns (opts, positional_rest)."""
+    """Parse sbatch/srun/salloc options. Returns (opts, positional_rest).
+
+    One job states its memory one way. Slurm ends the command when one source (the command line,
+    or a script's #SBATCH lines) names two of the three memory options, before anything is submitted.
+    """
+    opts, rest = _parse_job_opts(prog, tokens, stop_at_positional, pyxis)
+    if sum(key in opts for key in MEMORY_KEYS) > 1:
+        raise _err(f"{prog}: fatal: --mem, --mem-per-cpu, and --mem-per-gpu are mutually exclusive.")
+    return opts, rest
+
+
+def _parse_job_opts(prog, tokens, stop_at_positional=True, pyxis=True):
     opts = {}
     i = 0
     while i < len(tokens):
