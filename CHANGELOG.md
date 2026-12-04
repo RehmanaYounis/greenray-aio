@@ -2,6 +2,13 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Mock exam: a command that was still waiting for input when the clock ran out could finish after the deadline and be graded. A here-document opened in time and closed late wrote its file and earned credit. Such a command is now discarded with whatever it was waiting for, and so is a command still running at the deadline (an editor left open, a sampling tool): the cluster and the grader see only what was finished in time.
+- Ctrl-C at a continuation prompt (`>` of a here-document, the inline editor) abandons the whole command, as in bash. It used to add an empty line and leave the command waiting, in practice labs and in the exam.
+- `sbatch`, `srun` and `salloc` refuse two of `--mem`, `--mem-per-cpu` and `--mem-per-gpu` with Slurm's message (`fatal: --mem, --mem-per-cpu, and --mem-per-gpu are mutually exclusive.`) and submit nothing. They used to accept the pair and create a job.
+
 ## [1.9.0] - 2026-11-27
 
 ### Changed

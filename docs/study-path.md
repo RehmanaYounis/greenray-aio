@@ -47,7 +47,7 @@ The real exam, as recent candidates report it, is 35 multiple-choice questions a
 
 `greenray mock` reproduces that sequence: 35 questions drawn in blueprint proportions, a submit step with no way back, then three labs (one Slurm, one Kubernetes, one BCM) on the same clock, no hints and no grading until you finish. Labs keep their state when you switch between them. `greenray mock --labs-only` runs the three labs alone in 40 minutes for pacing practice.
 
-The clock is enforced. When the 120 minutes are up the mock grades what is there, wherever you are: an answer or a lab command that is still on the prompt line, or typed after the deadline, is not recorded and not run. Both sections draw on the same 120 minutes.
+The clock is enforced. When the 120 minutes are up the mock grades what is there, wherever you are: an answer or a lab command that is still on the prompt line, or typed after the deadline, is not recorded and not run. The same holds for a command that is waiting for more input (a here-document without its closing line, the inline editor) or still running: it counts only if it was finished in time. Both sections draw on the same 120 minutes.
 
 In the question section an answer needs the number of letters the question asks for, one unless it says "Choose two"; anything else leaves you on the question. `f` flags a question, and until you confirm the submit step you can go back with `r` in the section menu (or `q` once everything is answered) to revisit the flagged questions, or any question by number, and change an answer. After the submit step the questions are closed; flagged ones are shown again in the review after the exam.
 

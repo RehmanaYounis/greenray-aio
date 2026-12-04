@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from .. import commands
 from . import clock
-from .errors import CommandError
+from .errors import CommandError, InputCancelled
 from .state import HEAD, AttrDict
 
 HEREDOC_PROMPT = "> "
@@ -540,22 +540,36 @@ class Shell:
             state = None
         return state, self.ctx.host, list(self.ctx.host_stack), self.ctx.cwd
 
+    def snapshot(self) -> tuple:
+        """Where the shell and the cluster stand now, for ``rollback``."""
+        return self._checkpoint(), len(self.ctx.executed), len(self.ctx.outputs)
+
+    def rollback(self, snapshot: tuple) -> None:
+        """Undo everything run since ``snapshot``: the cluster, the shell's position and what the grader saw."""
+        self._discard(*snapshot)
+
+    def _discard(self, checkpoint, executed_before: int, outputs_before: int) -> bool:
+        """Drop a command's effects and its trace in the executed-command log; False if the cluster could not be restored."""
+        state_blob, host, host_stack, cwd = checkpoint
+        del self.ctx.executed[executed_before:]
+        del self.ctx.outputs[outputs_before:]
+        self.ctx.results[:] = [r for r in self.ctx.results if r[0] < executed_before]
+        self.ctx.host, self.ctx.host_stack, self.ctx.cwd = host, host_stack, cwd
+        if state_blob is None:
+            return False
+        restored = pickle.loads(state_blob)
+        self.ctx.state.clear()
+        dict.update(self.ctx.state, restored)
+        return True
+
     def _recover(self, argv: list[str], error: Exception, checkpoint, executed_before: int, outputs_before: int) -> str:
         """Undo a command that raised an unexpected exception and explain what happened.
 
         The command (and anything it ran via ``ssh host cmd``) is dropped from the
         executed-command log, so evidence checks cannot credit a command that crashed.
         """
-        state_blob, host, host_stack, cwd = checkpoint
-        del self.ctx.executed[executed_before:]
-        del self.ctx.outputs[outputs_before:]
-        self.ctx.results[:] = [r for r in self.ctx.results if r[0] < executed_before]
-        self.ctx.host, self.ctx.host_stack, self.ctx.cwd = host, host_stack, cwd
         detail = f"{type(error).__name__}: {error}"
-        if state_blob is not None:
-            restored = pickle.loads(state_blob)
-            self.ctx.state.clear()
-            dict.update(self.ctx.state, restored)
+        if self._discard(checkpoint, executed_before, outputs_before):
             outcome = "The simulated cluster was restored to its state before this command."
         else:
             self.ctx.state.setdefault("flags", {})[INCONSISTENT_FLAG] = f"{argv[0]}: {detail}"
@@ -691,6 +705,9 @@ class Shell:
             except CommandError as e:
                 data, err, code = "", str(e), e.code
                 self.ctx.results.append((executed_before, ran_on, argv, err, False))
+            except InputCancelled:  # abandoned while it waited for input: as if it had never been typed
+                self._discard(checkpoint, executed_before, outputs_before)
+                raise
             except Exception as e:  # a simulator bug, not a user error
                 return "", self._recover(argv, e, checkpoint, executed_before, outputs_before), INTERNAL_ERROR_CODE
             finally:

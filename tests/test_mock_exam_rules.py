@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from conftest import ScriptedUI, requires_solutions
-from greenray.app import exam, mock, progress
+from conftest import ScriptedUI, concrete, requires_solutions
+from greenray.app import exam, lab, mock, progress
 from greenray.app.console import LineReader, TimeUp
 from greenray.app.lab import LabSession
 from greenray.content import questions as qb
@@ -478,3 +478,117 @@ def test_exam_input_stays_out_of_the_persistent_history(tmp_path, monkeypatch):
         assert private is not lab_reader and private.history_file is None  # answers and commands stay in memory
     assert ui._line_reader() is lab_reader and [r.history_file for r in made] == [history, None]
     assert not history.exists()
+
+
+# ---- 6. input a command is still waiting for when the clock runs out, or at Ctrl-C
+
+TICKET = "/root/ticket-4471.txt"
+REPLY = "Job 2210 ended OUT_OF_MEMORY (oom_kill)"
+MINUTES = 10
+
+
+def exam_lab(lines, clock) -> tuple[LabSession, TimedUI]:
+    """tsh-1 as an exam lab on a clock of ten minutes, fed ``lines``."""
+    session = LabSession(concrete("tsh-first-look-at-logs", 0))
+    ui = TimedUI(lines, clock)
+    lab.run_exam_lab(ui, session, deadline=time.time() + MINUTES * 60)
+    return session, ui
+
+
+def ticket(session: LabSession) -> str | None:
+    return session.shell.ctx.state.nodes["bcm-head"].files.get(TICKET)
+
+
+def met(session: LabSession) -> list[str]:
+    return [desc for desc, ok, _ in session.grade() if ok]
+
+
+def test_a_here_document_finished_in_time_is_written_and_graded(clock):
+    session, ui = exam_lab([f"cat > {TICKET} <<EOF", REPLY, "EOF", "back"], clock)
+    assert ticket(session) == REPLY + "\n"
+    assert any("names job 2210" in desc for desc in met(session)) and session.exam_score() > 0
+    assert "Time is up" not in ui.text
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [f"cat > {TICKET} <<EOF", ("after", MINUTES + 1, REPLY), "EOF"],  # the body arrives late
+        [f"cat > {TICKET} <<EOF", REPLY, ("after", MINUTES + 1, "EOF")],  # only the closing line is late
+        [f"cat > {TICKET} <<EOF", REPLY, ("after", MINUTES + 1, "more"), "EOF"],
+    ],
+    ids=["late body", "late terminator", "late middle line"],
+)
+def test_a_here_document_still_open_at_the_deadline_is_discarded(lines, clock):
+    untouched = met(LabSession(concrete("tsh-first-look-at-logs", 0)))
+    session, ui = exam_lab([*lines, "touch /root/after-the-exam", "back"], clock)
+    files = session.shell.ctx.state.nodes["bcm-head"].files
+    assert ticket(session) is None and "/root/after-the-exam" not in files
+    assert met(session) == untouched and session.exam_score() == 0  # a late command cannot move the grade
+    assert session.shell.ctx.executed == []  # and left nothing for the evidence checks to credit
+    assert ui.text.rstrip().endswith("Time is up.")
+
+
+def test_the_clock_running_out_while_a_here_document_waits_ends_the_lab(clock):
+    session, ui = exam_lab([f"cat > {TICKET} <<EOF", REPLY, TimeUp()], clock)
+    assert ticket(session) is None and ui.text.rstrip().endswith("Time is up.")
+
+
+def test_ctrl_c_at_a_here_document_prompt_drops_the_whole_command(clock):
+    session, ui = exam_lab([f"cat > {TICKET} <<EOF", REPLY, KeyboardInterrupt(), "EOF", "hostname", "back"], clock)
+    assert ticket(session) is None
+    assert "^C" in ui.text and "EOF: command not found" in ui.text  # the closing line is now a command of its own
+    assert session.shell.ctx.executed[-1][1] == ["hostname"]  # and the lab carries on
+
+
+def test_a_here_document_typed_again_after_ctrl_c_works(clock):
+    lines = [f"cat > {TICKET} <<EOF", "a typo", KeyboardInterrupt(), f"cat > {TICKET} <<EOF", REPLY, "EOF", "back"]
+    session, _ = exam_lab(lines, clock)
+    assert ticket(session) == REPLY + "\n"
+
+
+def test_a_command_still_running_at_the_deadline_did_not_happen(clock, monkeypatch):
+    """An editor left open or a tool that samples for a while: it started in time and ended late."""
+    session = LabSession(concrete("tsh-first-look-at-logs", 0))
+    run = session.shell.run
+
+    def slow(line, **kwargs):
+        out = run(line, **kwargs)
+        if line.startswith("scontrol"):
+            clock.offset += (MINUTES + 1) * 60
+        return out
+
+    monkeypatch.setattr(session.shell, "run", slow)
+    ui = TimedUI(["touch /root/in-time", "scontrol update nodename=dgx-02 state=drain reason=late", "back"], clock)
+    lab.run_exam_lab(ui, session, deadline=time.time() + MINUTES * 60)
+    state = session.shell.ctx.state
+    assert "/root/in-time" in state.nodes["bcm-head"].files
+    assert "DRAIN" not in state.slurm.nodes["dgx-02"].state
+    assert [argv for _, argv in session.shell.ctx.executed] == [["touch", "/root/in-time"]]
+    assert ui.text.rstrip().endswith("Time is up.")
+
+
+def test_the_inline_editor_is_abandoned_the_same_way(clock):
+    session, _ = exam_lab(["nano /root/notes.txt", "first line", ("after", MINUTES + 1, "."), "back"], clock)
+    assert "/root/notes.txt" not in session.shell.ctx.state.nodes["bcm-head"].files
+    session, ui = exam_lab(["nano /root/notes.txt", "first line", KeyboardInterrupt(), "hostname", "back"], clock)
+    assert "/root/notes.txt" not in session.shell.ctx.state.nodes["bcm-head"].files and "^C" in ui.text
+    session, _ = exam_lab(["nano /root/notes.txt", "first line", ".", "back"], clock)
+    assert session.shell.ctx.state.nodes["bcm-head"].files["/root/notes.txt"] == "first line\n"
+
+
+def test_a_mock_exam_grades_nothing_from_a_here_document_finished_late(clock, sessions):
+    lines = ["1", f"cat > {TICKET} <<EOF", ("after", mock.LABS_ONLY_MINUTES + 1, REPLY), "EOF", "n", "n", "n"]
+    mock.run_mock(TimedUI(lines, clock), seed=5, labs_only=True)
+    opened = sessions[0]
+    assert opened.shell.ctx.state.nodes["bcm-head"].files.get(TICKET) is None
+    assert opened.exam_score() == 0 and last_exam()["labs"][opened.scenario_required.id] == 0
+
+
+def test_ctrl_c_at_a_here_document_prompt_in_a_practice_lab():
+    ui = ScriptedUI(["cat > /root/x.txt <<EOF", "one", KeyboardInterrupt(), "cat /root/x.txt", "quit"])
+    lab.run_lab(ui, concrete("tsh-first-look-at-logs", 0))
+    assert "^C" in ui.text and "cat: /root/x.txt: No such file or directory" in ui.text
+    ui = ScriptedUI(["cat > /root/x.txt <<EOF", "one", "two", "EOF", "cat /root/x.txt", "quit"])
+    lab.run_lab(ui, concrete("tsh-first-look-at-logs", 0))
+    assert "one\ntwo" in ui.text
